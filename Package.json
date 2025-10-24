@@ -1,14 +1,40 @@
 {
-  "name": "gmail-stealth-otp",
+  "name": "auto-get-mail-otp",
   "version": "1.0.0",
+  "description": "Tự động đăng nhập Gmail, đọc OTP và xử lý captcha qua NextCaptcha API",
+  "main": "gmail-no-2fa.js",
+  "scripts": {
+    "start": "node gmail-no-2fa.js",
+    "server": "node server.js",
+    "dev": "concurrently \"npm run server\" \"npm run start\""
+  },
+  "keywords": [
+    "gmail",
+    "otp",
+    "selenium",
+    "captcha",
+    "automation"
+  ],
+  "author": "Vannek110",
+  "license": "ISC",
   "dependencies": {
-    "selenium-webdriver": "^4.15.0",
-    "chromedriver": "^120.0.0",
-    "puppeteer": "^21.0.0",
-    "puppeteer-extra": "^3.3.6",
-    "puppeteer-extra-plugin-stealth": "^2.11.2",
-    "puppeteer-extra-plugin-user-preferences": "^2.4.2",
-    "puppeteer-extra-plugin-user-data-dir": "^2.4.2",
-    "dotenv": "^16.0.0"
-  }
+    "axios": "^1.12.2",
+    "chromedriver": "^130.0.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.1",
+    "selenium-webdriver": "^4.25.0"
+  },
+  "devDependencies": {
+    "concurrently": "^9.0.1",
+    "nodemon": "^3.1.7"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vannek110/Auto-get-Mail_OTP.git"
+  },
+  "bugs": {
+    "url": "https://github.com/vannek110/Auto-get-Mail_OTP/issues"
+  },
+  "homepage": "https://github.com/vannek110/Auto-get-Mail_OTP#readme"
 }

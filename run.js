@@ -2,12 +2,16 @@ require('dotenv').config();
 const { Builder, By, Key, until } = require('selenium-webdriver');
 const chrome = require('selenium-webdriver/chrome');
 const fs = require('fs');
+const axios = require('axios'); // 👈 ĐÃ THÊM: Import axios để gọi API
 
 class UltimateStealthGmail {
     constructor() {
         this.driver = null;
         this.email = process.env.GMAIL_EMAIL;
         this.password = process.env.GMAIL_PASSWORD;
+        // 👈 ĐÃ THÊM: Cấu hình Captcha Solver
+        this.captchaUrl = process.env.NEXT_CAPTCHA_PROXY_URL;
+        this.captchaKey = process.env.NEXT_CAPTCHA_API_KEY;
     }
 
     async setupUltimateStealthDriver() {
@@ -102,6 +106,106 @@ class UltimateStealthGmail {
         }
         return false;
     }
+// --------------------------------------------------------------------
+// ==================== PHƯƠNG THỨC XỬ LÝ CAPTCHA ====================
+// --------------------------------------------------------------------
+    async solveRecaptcha() {
+        console.log('🤖 Đang kiểm tra Recaptcha...');
+
+        // 1. Tìm iframe của reCAPTCHA
+        const recaptchaIframeSelectors = [
+            'iframe[title*="recaptcha challenge"]',
+            'iframe[name*="a-"]'
+        ];
+        
+        let recaptchaIframe = null;
+        for (const selector of recaptchaIframeSelectors) {
+            try {
+                // Đợi 5 giây để xác định có iframe Captcha hay không
+                recaptchaIframe = await this.driver.wait(
+                    until.elementLocated(By.css(selector)), 
+                    5000
+                );
+                if (recaptchaIframe) break;
+            } catch (e) {
+                continue;
+            }
+        }
+        
+        if (!recaptchaIframe) {
+            console.log('✅ Không tìm thấy Recaptcha, tiếp tục...');
+            return true; 
+        }
+
+        console.log('⚠️ Đã tìm thấy Recaptcha! Đang gọi Captcha Solver API...');
+        
+        if (!this.captchaUrl) {
+            console.error('❌ Thiếu NEXT_CAPTCHA_PROXY_URL. Không thể giải Captcha.');
+            return false;
+        }
+        
+        try {
+            // Lấy sitekey và URL hiện tại
+            const sitekey = await this.driver.executeScript(
+                "const el = document.querySelector('[data-sitekey]'); return el ? el.getAttribute('data-sitekey') : null;"
+            );
+            const pageUrl = await this.driver.getCurrentUrl();
+
+            if (!sitekey) {
+                console.error('❌ Không tìm thấy sitekey Captcha.');
+                return false;
+            }
+            console.log(`🌐 Sitekey: ${sitekey}, URL: ${pageUrl}`);
+
+            // Gọi API giải Captcha
+            const response = await axios.post(this.captchaUrl, {
+                sitekey: sitekey,
+                url: pageUrl,
+                key: this.captchaKey // Thêm API Key nếu cần
+            });
+
+            const captchaToken = response.data.solution; 
+
+            if (!captchaToken) {
+                console.error('❌ API không trả về solution/token.');
+                return false;
+            }
+
+            console.log('✅ Đã nhận được Captcha Token. Đang Inject...');
+
+            // Inject token vào trang web
+            await this.driver.executeScript(
+                `document.getElementById('g-recaptcha-response').innerHTML = '${captchaToken}';`
+            );
+            
+            // Tìm và click nút đăng nhập để tiếp tục (thường là nút "Next")
+            const nextButtonSelectors = [
+                '#next', 
+                '#identifierNext', 
+                '#passwordNext',
+                'button[type="submit"]',
+                'div[role="button"]'
+            ];
+            
+            await this.driver.sleep(2000); // Đợi 2 giây cho việc inject
+            
+            const nextClicked = await this.findAndClick(nextButtonSelectors, 5000);
+            if (nextClicked) {
+                console.log('✅ Đã click nút Submit sau khi giải Captcha.');
+            } else {
+                console.warn('⚠️ Không tìm thấy nút Submit, hy vọng form tự submit.');
+            }
+            
+            return true;
+
+        } catch (error) {
+            console.error('❌ Lỗi trong quá trình giải Captcha:', error.message);
+            return false;
+        }
+    }
+// --------------------------------------------------------------------
+// ==================== END CAPTCHA SOLVER ============================
+// --------------------------------------------------------------------
 
     async handleGoogleAuthPage() {
         console.log('🔐 Đang xử lý trang đăng nhập Google...');
@@ -117,7 +221,14 @@ class UltimateStealthGmail {
         ];
 
         const emailFound = await this.findAndType(emailSelectors, this.email);
-        if (!emailFound) return false;
+        // 👈 THÊM: Nếu không tìm thấy trường email, có thể là trang Captcha xuất hiện ngay
+        if (!emailFound && await this.solveRecaptcha() === true) {
+             await this.driver.sleep(5000);
+             const emailFoundRetry = await this.findAndType(emailSelectors, this.email);
+             if (!emailFoundRetry) return false;
+        } else if (!emailFound) {
+             return false;
+        }
 
         const nextButtonSelectors = [
             '#identifierNext',
@@ -138,6 +249,14 @@ class UltimateStealthGmail {
 
         if (!nextClicked) return false;
 
+        await this.driver.sleep(5000);
+
+        // 👈 ĐÃ THÊM: Kiểm tra và giải Captcha sau bước Email (thường xảy ra ở đây)
+        if (await this.solveRecaptcha() === false) {
+             console.log('❌ Giải Captcha thất bại sau bước Email.');
+             return false;
+        }
+        
         await this.driver.sleep(5000);
 
         const passwordSelectors = [
@@ -273,6 +392,7 @@ class UltimateStealthGmail {
             await this.driver.sleep(5000);
             
             const emailSelectors = [
+                'tr.zA.zE', // Unread emails first
                 'tr.zA',
                 'tr[role="row"]',
                 'div[role="main"] tr',
@@ -309,6 +429,11 @@ class UltimateStealthGmail {
     }
 
     async extractOTPFromEmail(emailElement) {
+        // Tắt chặn cửa sổ mới (đôi khi click sẽ mở cửa sổ chat/pop-up)
+        try {
+             await this.driver.executeScript("window.onclick = function() { return false; }");
+        } catch (e) {}
+
         try {
             console.log('📧 Đang mở email...');
             await emailElement.click();
@@ -325,7 +450,7 @@ class UltimateStealthGmail {
             let emailContent = '';
             for (const selector of contentSelectors) {
                 try {
-                    const element = await this.driver.findElement(By.css(selector));
+                    const element = await this.driver.wait(until.elementLocated(By.css(selector)), 5000);
                     emailContent = await element.getText();
                     if (emailContent && emailContent.trim().length > 10) {
                         console.log('✅ Đã lấy được nội dung email');
@@ -337,6 +462,7 @@ class UltimateStealthGmail {
             }
             
             if (!emailContent) {
+                // Fallback lấy toàn bộ nội dung body
                 emailContent = await this.driver.findElement(By.css('body')).getText();
             }
             
@@ -350,7 +476,7 @@ class UltimateStealthGmail {
                 return otp;
             } else {
                 console.log('❌ Không tìm thấy OTP 6 chữ số trong email');
-                console.log('Nội dung mẫu:', emailContent.substring(0, 300));
+                // console.log('Nội dung mẫu:', emailContent.substring(0, 300));
                 return null;
             }
             
@@ -412,15 +538,15 @@ class UltimateStealthGmail {
                 
                 // Validate nghiêm ngặt: phải đúng 6 chữ số
                 if (/^\d{6}$/.test(code)) {
-                    console.log(`✅ Tìm thấy OTP với pattern: ${pattern}`);
+                    // console.log(`✅ Tìm thấy OTP với pattern: ${pattern}`);
                     
                     // Kiểm tra context xung quanh để xác nhận
                     const context = this.getOTPContext(cleanText, code);
                     if (this.isValidOTPContext(context)) {
-                        console.log(`✅ Context hợp lệ: ${context}`);
+                        console.log(`✅ Context hợp lệ, chọn OTP: ${code}`);
                         return code;
                     } else {
-                        console.log(`⚠️ Context không hợp lệ: ${context}`);
+                        // console.log(`⚠️ Context không hợp lệ: ${context}`);
                     }
                 }
             }
@@ -437,7 +563,7 @@ class UltimateStealthGmail {
             for (const number of allSixDigitNumbers) {
                 const context = this.getOTPContext(cleanText, number);
                 if (this.isValidOTPContext(context)) {
-                    console.log(`✅ Tìm thấy OTP hợp lệ: ${number} (context: ${context})`);
+                    console.log(`✅ Tìm thấy OTP hợp lệ (Fallback): ${number} (context: ${context})`);
                     return number;
                 }
             }
@@ -492,7 +618,7 @@ class UltimateStealthGmail {
             if (lowerContext.includes(keyword)) negativeScore++;
         });
         
-        console.log(`📈 Context score: +${positiveScore} / -${negativeScore}`);
+        // console.log(`📈 Context score: +${positiveScore} / -${negativeScore}`);
         
         // OTP hợp lệ khi có từ khóa positive và không có từ khóa negative mạnh
         return positiveScore > 0 && negativeScore === 0;
@@ -505,6 +631,7 @@ class UltimateStealthGmail {
             await this.driver.get('https://mail.google.com/mail/u/0/#inbox');
             await this.driver.sleep(5000);
             
+            // Tìm các email CHƯA ĐỌC
             const unreadEmails = await this.driver.findElements(By.css('tr.zA.zE'));
             
             if (unreadEmails.length === 0) {
@@ -517,11 +644,16 @@ class UltimateStealthGmail {
             for (let i = 0; i < Math.min(unreadEmails.length, 5); i++) {
                 console.log(`📧 Đang kiểm tra email ${i + 1}...`);
                 
-                const otp = await this.extractOTPFromEmail(unreadEmails[i]);
+                // Phải lấy lại element vì DOM có thể thay đổi sau khi mở/đóng email
+                const currentUnreadEmails = await this.driver.findElements(By.css('tr.zA.zE'));
+                if (i >= currentUnreadEmails.length) break;
+
+                const otp = await this.extractOTPFromEmail(currentUnreadEmails[i]);
                 if (otp) {
                     return otp;
                 }
                 
+                // Quay lại Inbox để kiểm tra email tiếp theo
                 await this.driver.get('https://mail.google.com/mail/u/0/#inbox');
                 await this.driver.sleep(2000);
             }
@@ -545,11 +677,12 @@ class UltimateStealthGmail {
                 const emails = await this.searchOTPEmails();
                 
                 if (emails && emails.length > 0) {
+                    // Thử trích xuất từ email đầu tiên
                     otp = await this.extractOTPFromEmail(emails[0]);
                 }
                 
                 if (!otp) {
-                    console.log('🔄 Thử quét trực tiếp inbox...');
+                    console.log('🔄 Thử quét trực tiếp inbox (tìm email chưa đọc)...');
                     otp = await this.scanInboxForOTP();
                 }
                 
@@ -590,7 +723,7 @@ class UltimateStealthGmail {
 
             const loginSuccess = await this.tryMultipleLoginMethods();
             if (!loginSuccess) {
-                console.log('❌ Không thể đăng nhập');
+                console.log('❌ Không thể đăng nhập. Vui lòng kiểm tra Captcha Solver hoặc thông tin đăng nhập.');
                 return null;
             }
 
@@ -636,16 +769,17 @@ async function main() {
     if (otp) {
         console.log('\n✨ KẾT QUẢ CUỐI CÙNG:');
         console.log('════════════════════════');
-        console.log(`   🔐 MÃ OTP: ${otp}`);
+        console.log(`   🔐 MÃ OTP: ${otp}`);
         console.log('════════════════════════');
         console.log('📁 File đã lưu: otp.txt');
         console.log('📝 Log: otp-history.log');
     } else {
         console.log('\n💔 KHÔNG THỂ LẤY OTP 6 CHỮ SỐ');
         console.log('💡 Kiểm tra:');
-        console.log('   - Email OTP đã được gửi chưa?');
-        console.log('   - OTP có đúng 6 chữ số không?');
-        console.log('   - Kiểm tra spam folder');
+        console.log('   - Email OTP đã được gửi chưa?');
+        console.log('   - OTP có đúng 6 chữ số không?');
+        console.log('   - Kiểm tra spam folder');
+        console.log('   - **Đặc biệt:** API Giải Captcha có hoạt động không?');
     }
 }
 
